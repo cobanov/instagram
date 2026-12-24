@@ -1,5 +1,17 @@
 [
   {
+    "version": "2.5.2",
+    "date": "2026-12-24",
+    "tr": [
+      "Instagram'ın ekim sonunda değiştirdiği istek bilgilerine uyum sağlandı. Eski bilgilerle gelen isteklere Instagram takipçi listesi yerine bir sayfa gönderebiliyor, tarama da yarıda kalıyordu. Kod artık bu bilgileri açık Instagram sayfasından okuyor; Instagram bir daha değiştirirse kendiliğinden uyum sağlıyor. Chrome uzantısı bunları sayfadan okuyamadığı için güncel yedek değerleri kullanıyor.",
+      "Instagram liste yerine sayfa gönderirse tarama artık birkaç saniye değil 30, 60 ve 90 saniye bekleyip yeniden deniyor. Yine olmazsa ilerlemen kayıtlı kalıyor ve eskisi gibi 3 saat bekleniyor."
+    ],
+    "en": [
+      "Caught up with the request details Instagram changed in late October. Instagram can answer requests that carry the old ones with a web page in place of your follower list, which cut scans short. The script now reads those details from the open Instagram page, so it adapts by itself if they change again. The Chrome extension cannot read them from the page and uses up-to-date fallback values.",
+      "When Instagram sends a page in place of your list, the scan now waits 30, 60 and 90 seconds between tries instead of a few seconds. If that does not help, your progress is kept and the three-hour wait applies as before."
+    ]
+  },
+  {
     "version": "2.5.1",
     "date": "2026-10-26",
     "tr": [

@@ -112,11 +112,20 @@ do not follow it. The pasted list is not checked for who follows you back.
 
 Since 2.4.2, HTTP 200 with an HTML body is not an empty follower list. The final URL and the
 page separate a login redirect, a challenge, a "please wait" page, and the logged-in shell.
-That request is retried a few times with a short wait. If it is still HTML, Instagram is
+A login or challenge page is retried within seconds and then reported; any other page is
+retried after 30, 60 and 90 seconds (since 2.5.2). If it is still HTML, Instagram is
 holding the list back: one user who kept resuming into it could not open their follower list
 in the Instagram app until the next day. Since 2.5.0 the scan then pauses for three hours like
 a block (a login page is a sign-out instead, see above), and the Resume and Start over buttons say when they open again instead of answering
 with the same error. A follower count of 0 from that reply stays an error.
+
+Instagram also answers with that HTML page when a request does not look like its own web
+client's. In late October 2026 it changed the headers it expects, so since 2.5.2 every
+request carries `x-asbd-id`, `x-ig-www-claim` and `x-web-session-id` the way instagram.com
+sends them. The values are read from the open page (`BDHeaderConfig`, `WebSession`,
+`sessionStorage`), so a new `x-asbd-id` needs no release. The Chrome extension runs in an
+isolated world and cannot read the page's modules; it uses the fallback `IG_ASBD_ID` in
+`src/instagram-unfollower.js`, so update that one when Instagram changes the number.
 
 Instagram sometimes sends a run of empty pages in the middle of a list, or ends a list
 while still claiming there is more. Since 2.4.1 the scan steps over up to ten empty pages

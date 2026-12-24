@@ -7,7 +7,7 @@
   }
 
   const APP_ID = "iu-app";
-  const VERSION = "2.5.1";
+  const VERSION = "2.5.2";
   const CLEANUP_EVENT = "iu-cleanup";
   const STYLE_ID = "iu-style";
   const STORAGE_KEY = "iu_state_v3";
@@ -16,12 +16,12 @@
   /* The last finished result, so opening the panel again the same day costs
      Instagram no requests. Older than a day it is too stale to unfollow from. */
   const LAST_SCAN_KEY = "iu_last_scan_v1";
-  const IG_ASBD_ID = "129477";
-  const IG_HEADERS = {
-    "x-ig-app-id": "936619743392459",
-    "x-asbd-id": IG_ASBD_ID,
-    "x-requested-with": "XMLHttpRequest"
-  };
+  const IG_APP_ID = "936619743392459";
+  /* Used only when the page's own value cannot be read (see igHeaders).
+     Instagram changes this number now and then; it is ASBD_ID in the
+     BDHeaderConfig module of instagram.com's scripts. */
+  const IG_ASBD_ID = "359341";
+  const WWW_CLAIM_KEY = "www-claim-v2";
   /* The persisted query behind instagram.com's own Unfollow button. Instagram
      can rotate the doc id on a deploy; if unfollows fail with a GraphQL error,
      copy the new one from the button's /api/graphql request in DevTools. */
@@ -49,8 +49,11 @@
   const MAX_RETRIES = 3;
   const MAX_EMPTY_PAGES = 10;
   /* An HTML document on HTTP 200 is usually a blip, a challenge, or a short
-     limit, not a finished list. Try a few times before pausing the scan. */
-  const HTML_REPLY_RETRIES = 3;
+     limit, not a finished list. Try a few times before pausing the scan. The
+     limit needs a real pause, so those waits are long (upstream #372); a login
+     or challenge page needs the user, so it is reported within seconds. */
+  const HTML_REPLY_WAITS = [30000, 60000, 90000];
+  const HTML_SIGN_IN_WAITS = [2000, 4000, 8000];
   /* How long Resume sends nothing after Instagram told the scan to back off,
      by error kind; asking again sooner only gets refused and can escalate. An
      HTML page in place of the list is that too: one user who resumed into it
@@ -370,6 +373,8 @@
   let destroyed = false;
   let activeRequest = null;
   let webTokens = null;
+  let wwwClaim = "0";
+  let webSessionId = "";
 
   function loadTimings(saved = {}) {
     const timings = { ...DEFAULT_TIMINGS };
@@ -1783,7 +1788,7 @@
   function friendshipListUrl(viewerId, kind, cursor = "", count = DEFAULT_TIMINGS.usersPerRequest) {
     if (kind !== "following" && kind !== "followers") throw new Error("Unknown friendship list");
     const safeCount = Math.min(200, Math.max(1, Math.round(Number(count) || DEFAULT_TIMINGS.usersPerRequest)));
-    const base = `/api/v1/friendships/${encodeURIComponent(viewerId)}/${kind}/?count=${safeCount}`;
+    const base = `/api/v1/friendships/${encodeURIComponent(viewerId)}/${kind}/?count=${safeCount}&search_surface=follow_list_page`;
     return cursor ? `${base}&max_id=${encodeURIComponent(cursor)}` : base;
   }
 
@@ -1864,6 +1869,69 @@
     return scanError("html", t("htmlInterrupted"), response.status, detail);
   }
 
+  /* Instagram answers list requests that do not look like its own web client's
+     with an HTML page (since late October 2026, upstream #372), so every
+     request carries the headers that client sends. Its values are read from the
+     page's module registry, which keeps them right when Instagram changes them;
+     the extension runs in an isolated world and gets the fallbacks. */
+  function pageModule(name) {
+    try {
+      return typeof window.require === "function" ? window.require(name) || null : null;
+    } catch {
+      return null;
+    }
+  }
+
+  function asbdId() {
+    const id = String(pageModule("BDHeaderConfig")?.ASBD_ID || "");
+    return /^\d+$/.test(id) ? id : IG_ASBD_ID;
+  }
+
+  /* A token Instagram hands back in x-ig-set-www-claim. The site keeps it in
+     sessionStorage under this key and sends "0" until it has one. */
+  function getWwwClaim() {
+    try {
+      return sessionStorage.getItem(WWW_CLAIM_KEY) || wwwClaim;
+    } catch {
+      return wwwClaim;
+    }
+  }
+
+  function rememberWwwClaim(response) {
+    const claim = response?.headers?.get?.("x-ig-set-www-claim");
+    if (!claim) return;
+    wwwClaim = claim;
+    try {
+      sessionStorage.setItem(WWW_CLAIM_KEY, claim);
+    } catch { /* storage unavailable, the copy in memory is enough */ }
+  }
+
+  /* Three groups of six base-36 characters, the shape of WebSession.getId(). */
+  function getWebSessionId() {
+    try {
+      const id = pageModule("WebSession")?.getId?.();
+      if (typeof id === "string" && id) return id;
+    } catch { /* not readable, use our own */ }
+    if (!webSessionId) {
+      const group = () => Math.random().toString(36).slice(2, 8).padEnd(6, "0");
+      webSessionId = [group(), group(), group()].join(":");
+    }
+    return webSessionId;
+  }
+
+  function igHeaders() {
+    const headers = {
+      "x-ig-app-id": IG_APP_ID,
+      "x-asbd-id": asbdId(),
+      "x-ig-www-claim": getWwwClaim(),
+      "x-web-session-id": getWebSessionId(),
+      "x-requested-with": "XMLHttpRequest"
+    };
+    const csrf = getCookie("csrftoken");
+    if (csrf) headers["x-csrftoken"] = csrf;
+    return headers;
+  }
+
   /* Every way Instagram ends a scan is turned into a message that says what to
      do next, because the checkpoint makes "paste again and resume" the answer
      to all of them. A 401 is a dead session. A 400/403 carrying
@@ -1876,7 +1944,8 @@
     let attempt = 0;
     let htmlReplies = 0;
     while (true) {
-      if (destroyed || state.scanCancelled) throw scanError("cancelled", "Scan cancelled");
+      /* A cancel ends the wait below at once; it must not turn into a request. */
+      if (destroyed || state.scanCancelled || state.unfollowCancelled) throw scanError("cancelled", "Cancelled");
       let response;
       const controller = new AbortController();
       activeRequest = controller;
@@ -1884,9 +1953,10 @@
         response = await fetch(url, {
           ...init,
           credentials: "include",
-          headers: { ...IG_HEADERS, ...(init.headers || {}) },
+          headers: { ...igHeaders(), ...(init.headers || {}) },
           signal: controller.signal
         });
+        rememberWwwClaim(response);
       } catch (error) {
         if (destroyed || state.scanCancelled) throw scanError("cancelled", "Scan cancelled");
         if (attempt >= MAX_RETRIES) throw scanError("network", t("networkError"), 0);
@@ -1928,8 +1998,9 @@
       if (response.ok) {
         if (!json || typeof json !== "object") {
           const htmlError = htmlReplyError(response, body);
-          if (htmlReplies >= HTML_REPLY_RETRIES) throw htmlError;
-          await sleepWithCountdown(Math.min(15000, 2000 * Math.pow(2, htmlReplies)), "cooldownIn");
+          const waits = /^HTML (login|challenge)/.test(htmlError.detail) ? HTML_SIGN_IN_WAITS : HTML_REPLY_WAITS;
+          if (htmlReplies >= waits.length) throw htmlError;
+          await sleepWithCountdown(waits[htmlReplies], "cooldownIn");
           htmlReplies += 1;
           continue;
         }
@@ -2146,7 +2217,8 @@
   async function isStillFollowing(user) {
     if (!getCookie("ds_user_id")) return null;
     try {
-      const response = await fetch(followingSearchUrl(user.username), { credentials: "include", headers: IG_HEADERS });
+      const response = await fetch(followingSearchUrl(user.username), { credentials: "include", headers: igHeaders() });
+      rememberWwwClaim(response);
       if (!response.ok) return null;
       const json = JSON.parse(await response.text());
       if (!Array.isArray(json?.users)) return null;
@@ -2223,8 +2295,8 @@
           "x-csrftoken": csrf,
           "x-fb-friendly-name": UNFOLLOW_FRIENDLY_NAME,
           "x-fb-lsd": tokens.lsd,
-          "x-ig-app-id": IG_HEADERS["x-ig-app-id"],
-          "x-asbd-id": IG_ASBD_ID
+          "x-ig-app-id": IG_APP_ID,
+          "x-asbd-id": asbdId()
         },
         body
       });

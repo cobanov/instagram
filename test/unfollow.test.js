@@ -17,6 +17,7 @@ const SOURCE = fs.readFileSync(
 function fakeDocument() {
   return {
     hidden: false,
+    cookie: "",
     querySelector: () => null,
     querySelectorAll: () => [],
     getElementById: () => null,
@@ -99,19 +100,19 @@ const {
 test("friendship list URLs use Instagram's current REST endpoints", () => {
   assert.equal(
     friendshipListUrl("123", "following"),
-    "/api/v1/friendships/123/following/?count=200"
+    "/api/v1/friendships/123/following/?count=200&search_surface=follow_list_page"
   );
   assert.equal(
     friendshipListUrl("123", "followers", "cursor + /"),
-    "/api/v1/friendships/123/followers/?count=200&max_id=cursor%20%2B%20%2F"
+    "/api/v1/friendships/123/followers/?count=200&search_surface=follow_list_page&max_id=cursor%20%2B%20%2F"
   );
   assert.equal(
     friendshipListUrl("123", "following", "", 50),
-    "/api/v1/friendships/123/following/?count=50"
+    "/api/v1/friendships/123/following/?count=50&search_surface=follow_list_page"
   );
   assert.equal(
     friendshipListUrl("123", "following", "", 999),
-    "/api/v1/friendships/123/following/?count=200"
+    "/api/v1/friendships/123/following/?count=200&search_surface=follow_list_page"
   );
 });
 
@@ -152,10 +153,10 @@ test("friendship scans paginate the REST endpoint with the web app header", asyn
 
   assert.equal(results.map((user) => user.id).join(","), "1,2");
   assert.equal(calls.length, 2);
-  assert.equal(calls[0].url, "/api/v1/friendships/123/following/?count=200");
+  assert.equal(calls[0].url, "/api/v1/friendships/123/following/?count=200&search_surface=follow_list_page");
   assert.equal(
     calls[1].url,
-    "/api/v1/friendships/123/following/?count=200&max_id=next%20cursor"
+    "/api/v1/friendships/123/following/?count=200&search_surface=follow_list_page&max_id=next%20cursor"
   );
   assert.equal(calls[0].init.credentials, "include");
   assert.equal(calls[0].init.headers["x-ig-app-id"], "936619743392459");
@@ -170,7 +171,7 @@ test("friendship scans use the saved users-per-request setting", async () => {
 
   await api.fetchFriendshipList("123", "following", () => {});
 
-  assert.equal(calls[0].url, "/api/v1/friendships/123/following/?count=30");
+  assert.equal(calls[0].url, "/api/v1/friendships/123/following/?count=30&search_surface=follow_list_page");
 });
 
 test("friendship scans reject an incomplete empty page", async () => {
@@ -233,7 +234,7 @@ test("a scan resumes from a stored cursor and keeps what was already fetched", a
   );
 
   assert.equal(calls.length, 1);
-  assert.equal(calls[0].url, "/api/v1/friendships/123/followers/?count=200&max_id=page-two");
+  assert.equal(calls[0].url, "/api/v1/friendships/123/followers/?count=200&search_surface=follow_list_page&max_id=page-two");
   assert.equal(results.map((user) => user.id).join(","), "1,2,3");
   assert.deepEqual(pages, [{ count: 3, cursor: "" }]);
 });
@@ -355,7 +356,7 @@ test("an HTML page on HTTP 200 is retried, then paused as an error instead of a 
     return true;
   });
   assert.equal(calls.length, 4);
-  assert.deepEqual(timers, [2000, 4000, 8000]);
+  assert.deepEqual(timers, [30000, 60000, 90000]);
 });
 
 test("feedback_required on a list request is a block with a wait-and-resume message", async () => {
@@ -419,7 +420,7 @@ test("a scan reads the profile counts, then starts on the followers list when th
   await api.startScan();
   assert.equal(calls.length, 2);
   assert.equal(calls[0].url, "/me/?hl=en");
-  assert.equal(calls[1].url, "/api/v1/friendships/123/followers/?count=200");
+  assert.equal(calls[1].url, "/api/v1/friendships/123/followers/?count=200&search_surface=follow_list_page");
   assert.equal(api.state.checkpoint.followersTotal, 100);
   assert.equal(api.state.checkpoint.checkEach, false);
   assert.equal(api.state.mode, "idle");
@@ -453,7 +454,7 @@ test("a block on a resumed cursor never restarts that list", async () => {
   };
   await api.startScan({ resume: true });
   assert.equal(calls.length, 1);
-  assert.match(calls[0].url, /following\/\?count=200&max_id=next-page$/);
+  assert.match(calls[0].url, /following\/\?count=200&search_surface=follow_list_page&max_id=next-page$/);
   assert.equal(api.state.mode, "results");
   assert.equal(api.state.partial, true);
   assert.match(api.state.checkpoint.stopReason, /temporarily refused/);
@@ -727,8 +728,8 @@ test("an HTML reply mid-list pauses on the saved page and Resume continues there
   await later.startScan({ resume: true });
 
   assert.equal(second.calls.length, 2);
-  assert.match(second.calls[0].url, /followers\/\?count=200&max_id=page-two$/);
-  assert.match(second.calls[1].url, /following\/\?count=200$/);
+  assert.match(second.calls[0].url, /followers\/\?count=200&search_surface=follow_list_page&max_id=page-two$/);
+  assert.match(second.calls[1].url, /following\/\?count=200&search_surface=follow_list_page$/);
   assert.equal(later.state.mode, "results");
   assert.equal(later.state.users.map((user) => user.username).join(), "only-following");
   assert.equal(later.getDisplayUsers().map((user) => user.username).join(), "only-following");
@@ -853,8 +854,8 @@ test("a scan follows the upstream followers-then-following request flow", async 
   assert.equal(api.state.partial, false);
   assert.equal(api.getDisplayUsers().map(user => user.id).join(","), "2");
   assert.equal(calls.length, 3);
-  assert.equal(calls[1].url, "/api/v1/friendships/123/followers/?count=200");
-  assert.equal(calls[2].url, "/api/v1/friendships/123/following/?count=200");
+  assert.equal(calls[1].url, "/api/v1/friendships/123/followers/?count=200&search_surface=follow_list_page");
+  assert.equal(calls[2].url, "/api/v1/friendships/123/following/?count=200&search_surface=follow_list_page");
   assert.equal(calls.some(call => call.url.includes("/friendships/show/")), false);
 });
 
@@ -1443,7 +1444,7 @@ test("a large follower list is never downloaded: each followed account is asked 
   await api.startScan();
   assert.equal(calls.map((call) => call.url).join(), [
     "/me/?hl=en",
-    "/api/v1/friendships/123/following/?count=200",
+    "/api/v1/friendships/123/following/?count=200&search_surface=follow_list_page",
     "/api/v1/friendships/show/1/",
     "/api/v1/friendships/show/2/",
     "/api/v1/friendships/show/3/"
@@ -1538,7 +1539,7 @@ test("when Instagram answers about none of three accounts, the scan downloads th
   const api = loadInternals(impl, { document: viewerDocument() });
   await api.startScan();
   assert.equal(calls.length, 6);
-  assert.equal(calls[5].url, "/api/v1/friendships/123/followers/?count=200");
+  assert.equal(calls[5].url, "/api/v1/friendships/123/followers/?count=200&search_surface=follow_list_page");
   assert.equal(api.state.mode, "results");
   assert.equal(api.state.partial, false);
   assert.equal(api.getDisplayUsers().map((user) => user.username).join(), "b");
@@ -1629,4 +1630,92 @@ test("hiding a row keeps the list scrolled where it was", () => {
   });
   assert.equal(api.state.hidden.has("@second"), true);
   assert.equal(panel.list.scrollTop, 480);
+});
+
+/* The headers instagram.com's own web client sends. Without the current ones
+   Instagram answers list requests with its HTML page (upstream #372). */
+const LIST_PAGE = { status: 200, json: { users: [{ pk: "1", username: "first" }], has_more: false } };
+
+function sessionStore(initial = {}) {
+  const items = new Map(Object.entries(initial));
+  return { items, getItem: (key) => items.get(key) ?? null, setItem: (key, value) => items.set(key, String(value)) };
+}
+
+test("requests carry the header values the open Instagram page uses", async () => {
+  const modules = { BDHeaderConfig: { ASBD_ID: "400001" }, WebSession: { getId: () => "aaaaaa:bbbbbb:cccccc" } };
+  const { impl, calls } = mockFetch([LIST_PAGE]);
+  const { fetchFriendshipList } = loadInternals(impl, {
+    window: { require: (name) => modules[name] },
+    document: { ...fakeDocument(), cookie: "ds_user_id=123; csrftoken=csrf-token" },
+    sessionStorage: sessionStore({ "www-claim-v2": "hmac.page-claim" })
+  });
+  await fetchFriendshipList("123", "followers", () => {});
+
+  const { headers } = calls[0].init;
+  assert.equal(headers["x-asbd-id"], "400001");
+  assert.equal(headers["x-web-session-id"], "aaaaaa:bbbbbb:cccccc");
+  assert.equal(headers["x-ig-www-claim"], "hmac.page-claim");
+  assert.equal(headers["x-csrftoken"], "csrf-token");
+});
+
+test("without the page's modules or storage the headers fall back and stay the same for the whole scan", async () => {
+  const unreadable = { window: { require: () => { throw new Error("unknown module"); } } };
+  for (const overrides of [{}, unreadable]) {
+    const { impl, calls } = mockFetch([
+      { status: 200, json: { users: [{ pk: "1", username: "first" }], has_more: true, next_max_id: "two" } },
+      LIST_PAGE
+    ]);
+    const { fetchFriendshipList } = loadInternals(impl, overrides);
+    await fetchFriendshipList("123", "followers", () => {});
+
+    const [first, second] = calls.map((call) => call.init.headers);
+    assert.equal(first["x-asbd-id"], "359341");
+    assert.equal(first["x-ig-www-claim"], "0");
+    assert.match(first["x-web-session-id"], /^[a-z0-9]{6}:[a-z0-9]{6}:[a-z0-9]{6}$/);
+    assert.equal(second["x-web-session-id"], first["x-web-session-id"]);
+    assert.equal("x-csrftoken" in first, false);
+  }
+});
+
+test("a new claim from Instagram is sent with the next request and kept for the page", async () => {
+  const sessionStorage = sessionStore();
+  const { impl, calls } = mockFetch([
+    { status: 200, json: { users: [{ pk: "1", username: "first" }], has_more: true, next_max_id: "two" }, headers: { "x-ig-set-www-claim": "hmac.fresh" } },
+    LIST_PAGE
+  ]);
+  const { fetchFriendshipList } = loadInternals(impl, { sessionStorage });
+  await fetchFriendshipList("123", "followers", () => {});
+
+  assert.equal(calls[0].init.headers["x-ig-www-claim"], "0");
+  assert.equal(calls[1].init.headers["x-ig-www-claim"], "hmac.fresh");
+  assert.equal(sessionStorage.items.get("www-claim-v2"), "hmac.fresh");
+});
+
+test("the unfollow request sends the page's own asbd id", async () => {
+  const page = pageWith();
+  const { impl, calls } = mockFetch([{ status: 200, body: GRAPHQL_OK }]);
+  const { unfollowUser } = loadInternals(impl, {
+    ...page,
+    window: { require: (name) => (name === "BDHeaderConfig" ? { ASBD_ID: "400001" } : page.window.require(name)) }
+  });
+  assert.equal((await unfollowUser(TARGET, "csrf-token")).ok, true);
+  assert.equal(calls[0].init.headers["x-asbd-id"], "400001");
+});
+
+test("a login page is reported within seconds, not after the long waits", async () => {
+  const page = htmlPage(HTML_LOGIN, "https://www.instagram.com/accounts/login/");
+  const timers = [];
+  const { impl } = mockFetch([page, page, page, page]);
+  const { igFetch } = loadInternals(impl, { setTimeout: (fn, ms) => { timers.push(ms); fn(); return 0; } });
+  await assert.rejects(igFetch("/api/v1/x"), (error) => error.kind === "session");
+  assert.deepEqual(timers, [2000, 4000, 8000]);
+});
+
+test("cancelling an unfollow run during a wait sends no further request", async () => {
+  const page = htmlPage(HTML_SHELL, "https://www.instagram.com/api/v1/friendships/123/following/");
+  const { impl, calls } = mockFetch([page]);
+  let api;
+  api = loadInternals(impl, { setTimeout: (fn) => { api.state.unfollowCancelled = true; fn(); return 0; } });
+  await assert.rejects(api.igFetch("/api/v1/x"), (error) => error.kind === "cancelled");
+  assert.equal(calls.length, 1);
 });
